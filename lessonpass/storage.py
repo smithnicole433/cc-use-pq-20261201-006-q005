@@ -10,8 +10,33 @@ from pathlib import Path
 from .crypto import Secrets
 from .protocol import Denied, Problem
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_UNIX_TIME = 253402300799
+
+
+def upgrade_schema(db: sqlite3.Connection) -> int:
+    """把已存在的旧库补齐到当前结构；可在写入事务之外调用。"""
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (0, 1, SCHEMA_VERSION):
+        raise RuntimeError("数据库结构版本不受支持")
+    if version < SCHEMA_VERSION:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(member)")}
+        if "merged_into" not in columns:
+            db.execute("ALTER TABLE member ADD COLUMN merged_into TEXT REFERENCES member(member_id)")
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS members_merged_into ON member(merged_into) "
+                "WHERE merged_into IS NOT NULL"
+            )
+        remaining = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            db.executescript(remaining)
+            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+    return SCHEMA_VERSION
 
 
 @dataclass(frozen=True)
@@ -52,15 +77,23 @@ class Store:
         db = self.connection(create=True)
         try:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, SCHEMA_VERSION):
+            if version not in (0, 1, SCHEMA_VERSION):
                 raise RuntimeError("数据库结构版本不受支持")
             db.execute("PRAGMA journal_mode = WAL")
-            schema = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
-            db.executescript("BEGIN IMMEDIATE;\n" + schema)
+            if version == 0:
+                db.executescript(
+                    "BEGIN IMMEDIATE;\n" + Path(__file__).with_name("schema.sql").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                db.commit()
+            else:
+                upgrade_schema(db)
+            db.execute("BEGIN IMMEDIATE")
             proof = self.secrets.index("database", "lessonpass-v1")
             db.execute("INSERT OR IGNORE INTO service_settings VALUES ('key_check', ?)", (proof,))
             self._check_key(db)
-            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             db.commit()
         finally:
             db.close()
@@ -89,8 +122,11 @@ class Store:
     def transaction(self):
         db = self.connection()
         try:
-            if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (0, 1, SCHEMA_VERSION):
                 raise RuntimeError("数据库尚未初始化或版本不受支持")
+            if version < SCHEMA_VERSION:
+                upgrade_schema(db)
             db.execute("BEGIN IMMEDIATE")
             self._check_key(db)
             now = self._time(db)

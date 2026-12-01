@@ -183,27 +183,72 @@ def create_member(tx: Transaction, actor: StaffActor, *, site: str, name: str) -
     return member_summary(tx, site, member)
 
 
-def member_view(row: Row) -> dict:
+def resolve_identity(tx: Transaction, member_id: str) -> str:
+    seen = set()
+    current = member_id
+    while True:
+        if current in seen:
+            raise conflict("merge_cycle", "学员归并关系存在循环")
+        seen.add(current)
+        row = tx.one("SELECT merged_into FROM member WHERE member_id=?", (current,))
+        if row is None:
+            raise missing("学员")
+        if row["merged_into"] is None:
+            return current
+        current = row["merged_into"]
+
+
+def identity_view(tx: Transaction, member_id: str) -> dict:
+    row = tx.one(
+        "SELECT member_id, display_name, badge, epoch, held, merged_into FROM member WHERE member_id=?",
+        (member_id,),
+    )
+    if row is None:
+        raise missing("学员")
     return {
         "member_id": row["member_id"],
+        "display_name": row["display_name"],
+        "badge": row["badge"],
+        "activated": row["epoch"] > 0,
+        "credential_held": bool(row["held"]),
+        "merged": row["merged_into"] is not None,
+    }
+
+
+def member_view(row: Row, identity_member_id: str | None = None) -> dict:
+    identity = identity_member_id if identity_member_id is not None else row["member_id"]
+    return {
+        "member_id": row["member_id"],
+        "identity_member_id": identity,
         "display_name": row["display_name"],
         "badge": row["badge"],
         "site": row["site"],
         "registered": bool(row["enabled"]),
         "activated": row["epoch"] > 0,
         "credential_held": bool(row["held"]),
+        "merged": identity != row["member_id"],
     }
 
 
 def member_summary(tx: Transaction, site: str, member_id: str) -> dict:
+    view = registration_summary(tx, site, member_id)
+    if view is None:
+        raise missing("学员")
+    return view
+
+
+def registration_summary(tx: Transaction, site: str, member_id: str) -> dict | None:
     row = tx.one(
         "SELECT m.member_id, m.display_name, m.badge, m.epoch, m.held, r.site, r.enabled "
         "FROM member AS m JOIN registration AS r USING(member_id) WHERE r.site=? AND m.member_id=?",
         (site, member_id),
     )
     if row is None:
-        raise missing("学员")
-    return member_view(row)
+        return None
+    identity = resolve_identity(tx, member_id)
+    view = member_view(row, identity)
+    view["identity"] = identity_view(tx, identity)
+    return view
 
 
 def link_registration(tx: Transaction, actor: StaffActor, *, site: str, member_id: str) -> dict:
@@ -213,6 +258,9 @@ def link_registration(tx: Transaction, actor: StaffActor, *, site: str, member_i
         raise conflict("site_disabled", "教学点暂不可用")
     if not tx.one("SELECT 1 FROM member WHERE member_id=?", (member_id,)):
         raise missing("学员")
+    resolved = resolve_identity(tx, member_id)
+    if resolved != member_id:
+        raise conflict("member_already_merged", "该学员卡已归并，请使用经确认保留的学员号")
     inserted = tx.execute(
         "INSERT INTO registration(member_id, site) VALUES (?, ?) ON CONFLICT(member_id, site) DO NOTHING",
         (member_id, site),
@@ -256,7 +304,7 @@ def roster(tx: Transaction, actor: StaffActor, *, site: str, after: str, limit: 
         parameters.append(badge)
     parameters.append(limit + 1)
     rows = tx.rows(query + " ORDER BY m.member_id LIMIT ?", tuple(parameters))
-    items = [member_view(row) for row in rows[:limit]]
+    items = [member_view(row, resolve_identity(tx, row["member_id"])) for row in rows[:limit]]
     return {"members": items, "next_after": items[-1]["member_id"] if len(rows) > limit else None}
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from . import audit, desk, directory, intake, interventions, protocol as p, sessions, signin, throttle
+from . import audit, desk, directory, intake, interventions, merging, protocol as p, sessions, signin, throttle
 from .storage import Store, Transaction
 
 AUTH_STAFF = "staff"
@@ -199,6 +199,26 @@ OPERATIONS = {
         "site": p.SITE,
         "member_id": p.ID,
         "reason": p.REASON,
+    }),
+    "merges/propose": Operation(AUTH_STAFF, merging.propose, {
+        "site": p.SITE,
+        "member_id": p.ID,
+        "counterpart_site": p.SITE,
+        "counterpart_id": p.ID,
+        "kept_member_id": p.ID,
+    }, 201),
+    "merges/confirm": Operation(AUTH_STAFF, merging.confirm, {
+        "merge_id": p.ID,
+    }),
+    "merges/list": Operation(AUTH_STAFF, merging.listing, {
+        "site": p.SITE,
+        "after": AFTER_ID,
+        "limit": PAGE_SIZE,
+        "state": p.OptionalField(p.option("proposed", "confirmed", "expired"), None),
+    }),
+    "merges/show": Operation(AUTH_STAFF, merging.show, {
+        "site": p.SITE,
+        "merge_id": p.ID,
     }),
     "terminals/status": Operation(AUTH_STAFF, interventions.terminal_status, {
         "site": p.SITE,

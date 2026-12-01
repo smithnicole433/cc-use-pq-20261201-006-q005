@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from . import audit, crypto, sessions, throttle
+from . import audit, crypto, directory, sessions, throttle
 from .protocol import throttled, unauthenticated
 from .sessions import TerminalActor
 from .storage import Transaction
@@ -64,6 +64,13 @@ def member_login(tx: Transaction, terminal: TerminalActor, *, challenge: str, ba
     if not throttle.allowed(tx, throttle.MEMBER_ACCOUNT, subject):
         raise throttled()
     member = tx.one("SELECT * FROM member WHERE badge=?", (badge,))
+    if member is not None and directory.resolve_identity(tx, member["member_id"]) != member["member_id"]:
+        audit.record(
+            tx, "merged_card_login_rejected", actor=terminal.terminal_id,
+            subject=member["member_id"], site=terminal.site, outcome="denied",
+        )
+        throttle.fail(tx, throttle.MEMBER_TERMINAL, terminal.terminal_id)
+        raise unauthenticated()
     registration = None
     if member:
         registration = tx.one(

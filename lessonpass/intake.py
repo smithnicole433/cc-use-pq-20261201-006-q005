@@ -59,7 +59,8 @@ def add_intake(
             continue
         member = directory.create_member(tx, actor, site=site, name=entry.name)
         tx.execute(
-            "INSERT INTO intake(site, reference, member_id, submitted_name, created_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO intake(site, reference, member_id, submitted_name, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
             (site, entry.reference, member["member_id"], entry.name, tx.now),
         )
         accepted.append({"reference": entry.reference, "member": member, "created": True})
@@ -80,8 +81,11 @@ def find(tx: Transaction, actor: StaffActor, *, site: str, reference: str) -> di
     )
     if existing is None:
         raise missing("入册登记")
+    member = directory.member_summary(tx, site, existing["member_id"])
     return {
         "reference": reference,
         "created_at": existing["created_at"],
-        "member": directory.member_summary(tx, site, existing["member_id"]),
+        "member_id": existing["member_id"],
+        "identity_member_id": member["identity_member_id"],
+        "member": member,
     }

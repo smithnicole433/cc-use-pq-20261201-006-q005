@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from sqlite3 import Row
 
-from . import audit, crypto, sessions, throttle
+from . import audit, crypto, directory, sessions, throttle
 from .protocol import conflict, expired, forbidden, missing, throttled, unauthenticated
 from .sessions import StaffActor, TerminalActor
 from .storage import Transaction
@@ -121,6 +121,8 @@ def create(
     registration = get_registration(tx, site, member_id)
     if registration is None:
         raise missing("学员")
+    if directory.resolve_identity(tx, member_id) != member_id:
+        raise conflict("member_already_merged", "该学员卡已归并，请使用经确认保留的学员号")
     if not registration["enabled"]:
         raise conflict("registration_closed", "学员在本站的名册资格已停用")
     terminal = tx.one(
@@ -158,6 +160,8 @@ def approve(tx: Transaction, actor: StaffActor, *, site: str, permit_id: str) ->
         raise expired("permit_expired", "领用申请已经过期")
     if permit["state"] != "submitted":
         raise conflict("permit_not_submitted", "申请已处理，无法再次签发领用码")
+    if directory.resolve_identity(tx, permit["member_id"]) != permit["member_id"]:
+        raise conflict("member_already_merged", "该学员卡已归并，请按保留的学员号重新办理")
     if permit["requested_by"] == actor.username:
         raise conflict("separate_reviewer_required", "经办与复核必须由不同人员完成")
     code = crypto.lookup_code()
@@ -244,6 +248,9 @@ def collect(tx: Transaction, terminal: TerminalActor, *, code: str, badge: str, 
     member = tx.one("SELECT * FROM member WHERE badge=?", (badge,))
     if member is None or member["member_id"] != permit["member_id"]:
         fail_pickup(tx, terminal, permit)
+    if directory.resolve_identity(tx, member["member_id"]) != member["member_id"]:
+        transition(tx, permit, "cancelled", actor=terminal.terminal_id, cause="identity_merged")
+        raise unauthenticated()
     registration = get_registration(tx, terminal.site, member["member_id"])
     if (
         not registration or not registration["enabled"] or registration["revision"] != permit["registration_revision"]

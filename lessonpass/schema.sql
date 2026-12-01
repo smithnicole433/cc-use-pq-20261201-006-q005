@@ -30,8 +30,12 @@ CREATE TABLE IF NOT EXISTS member (
     pin TEXT,
     epoch INTEGER NOT NULL DEFAULT 0 CHECK(epoch >= 0),
     held INTEGER NOT NULL DEFAULT 0 CHECK(held IN (0, 1) AND (held = 0 OR epoch > 0)),
-    CHECK((epoch = 0) = (pin IS NULL))
+    merged_into TEXT REFERENCES member(member_id),
+    CHECK((epoch = 0) = (pin IS NULL)),
+    CHECK(merged_into IS NULL OR merged_into <> member_id)
 ) STRICT;
+
+CREATE INDEX IF NOT EXISTS members_merged_into ON member(merged_into) WHERE merged_into IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS registration (
     member_id TEXT NOT NULL REFERENCES member(member_id),
@@ -161,3 +165,28 @@ CREATE TABLE IF NOT EXISTS intake (
     UNIQUE(site, member_id),
     FOREIGN KEY(member_id, site) REFERENCES registration(member_id, site)
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS merge_request (
+    merge_id TEXT PRIMARY KEY,
+    site TEXT NOT NULL REFERENCES site(code),
+    member_id TEXT NOT NULL REFERENCES member(member_id),
+    counterpart_id TEXT NOT NULL REFERENCES member(member_id),
+    counterpart_site TEXT NOT NULL REFERENCES site(code),
+    kept_member_id TEXT NOT NULL REFERENCES member(member_id),
+    state TEXT NOT NULL CHECK(state IN ('proposed', 'confirmed', 'expired')),
+    requested_by TEXT NOT NULL REFERENCES staff(username),
+    confirmed_by TEXT REFERENCES staff(username),
+    result TEXT,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    confirmed_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    CHECK(member_id <> counterpart_id),
+    CHECK(kept_member_id IN (member_id, counterpart_id)),
+    CHECK((state = 'confirmed') = (confirmed_by IS NOT NULL)),
+    CHECK((state = 'confirmed') = (confirmed_at IS NOT NULL)),
+    CHECK((state = 'confirmed') = (result IS NOT NULL))
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS merge_requests_by_site ON merge_request(site, state, merge_id);
+CREATE INDEX IF NOT EXISTS merge_requests_by_counterpart ON merge_request(counterpart_site, state, merge_id);
